@@ -1,0 +1,23 @@
+# Catálogo de precios para estimación de costo de impresión.
+#
+# Estructura: papel → tipo_color → {base, media, alta}
+#   base  = precio base por hoja (MXN)
+#   media = multiplicador para cobertura media (30–70 %)
+#   alta  = multiplicador para cobertura alta  (> 70 %)
+#   baja  = sin multiplicador (factor 1.0), no se declara aquí
+
+normal:
+  bn:
+    base: 2.0    # hoja tamaño carta, blanco y negro
+    media: 1.2   # cobertura 30–70 %
+    alta: 1.5    # cobertura > 70 %
+  color:
+    base: 5.0    # hoja tamaño carta, a color
+    media: 1.3
+    alta: 1.6
+
+glossy:
+  color:
+    base: 8.0    # papel fotográfico brillante
+    media: 1.2
+    alta: 1.4
