@@ -19,6 +19,10 @@ fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
 fs.chmodSync(AUTH_DIR, 0o700);
 
 let sock;
+// /health used to answer {ok:true} unconditionally: after a loggedOut the bridge
+// keeps the port open but can neither send nor receive, so every check was green
+// while the print shop was silently dead. Track the real connection state.
+let waState = 'connecting';   // connecting | open | closed | logged_out
 const app = express();
 app.use(express.json());
 
@@ -41,9 +45,12 @@ async function connectToWA() {
         if (connection === 'close') {
             const shouldReconnect =
                 lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            waState = shouldReconnect ? 'closed' : 'logged_out';
             console.log('[wa-bridge] Connection closed. Reconnecting:', shouldReconnect);
             if (shouldReconnect) setTimeout(connectToWA, 5000);
+            else console.error('[wa-bridge] Logged out: re-pair by scanning the QR again.');
         } else if (connection === 'open') {
+            waState = 'open';
             console.log('[wa-bridge] WhatsApp connected');
         }
     });
@@ -108,7 +115,10 @@ app.post('/send', async (req, res) => {
     }
 });
 
-app.get('/health', (req, res) => res.json({ ok: true }));
+app.get('/health', (req, res) => {
+    const ok = waState === 'open';
+    res.status(ok ? 200 : 503).json({ ok, wa: waState });
+});
 
 const PORT = parseInt(process.env.WA_BRIDGE_PORT || '3010');
 app.listen(PORT, '127.0.0.1', () => {

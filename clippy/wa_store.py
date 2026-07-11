@@ -126,7 +126,16 @@ def approve_order(conn, order_num: str, price: float) -> bool:
     conn.commit()
     return cur.rowcount > 0
 
+# Valid order states. update_status used to accept any string: a typo from the
+# LLM ("imprimiendoo") left the order in a state no query recognizes — invisible
+# in /pedidos and out of the stale sweep.
+VALID_STATUS = frozenset({"nuevo", "aprobado", "imprimiendo", "listo",
+                          "entregado", "cancelado"})
+
 def update_status(conn, order_num: str, status: str) -> bool:
+    if status not in VALID_STATUS:
+        raise ValueError(
+            f"estado inválido: {status!r} (válidos: {', '.join(sorted(VALID_STATUS))})")
     now = _now()
     cur = conn.execute(
         "UPDATE wa_orders SET status=?, updated_at=? WHERE order_num=?",
@@ -138,6 +147,9 @@ def register_payment(conn, order_num: str, amount: float, note: str = None) -> d
     order = get_order(conn, order_num)
     if not order:
         raise ValueError(f"Pedido {order_num} no existe")
+    # An amount <= 0 corrupts the balance (a negative one INFLATES the debt).
+    if not isinstance(amount, (int, float)) or amount <= 0:
+        raise ValueError(f"monto inválido: {amount!r} (debe ser > 0)")
     conn.execute(
         "INSERT INTO wa_payments(order_id, amount, note, paid_at) VALUES (?,?,?,?)",
         (order["id"], amount, note, _now()))

@@ -9,7 +9,13 @@ from clippy.wa_handler import create_wa_app, PRICES_PATH
 class TestWaHandler(AioHTTPTestCase):
     async def get_application(self):
         import tempfile, os
+        import clippy.wa_handler as wh
         self.tmp = tempfile.mkdtemp()
+        # El webhook solo acepta media_path dentro de FILES_DIR (guard contra
+        # rutas arbitrarias). En tests, FILES_DIR ES el tmpdir — antes los tests
+        # movían archivos al directorio de producción de verdad.
+        self._orig_files_dir = wh.FILES_DIR
+        wh.FILES_DIR = self.tmp
         self.wa_conn = wa_connect(os.path.join(self.tmp, "wa.db"))
         wa_init_db(self.wa_conn)
         self.mock_bot = AsyncMock()
@@ -17,6 +23,11 @@ class TestWaHandler(AioHTTPTestCase):
         self.bridge_url = "http://localhost:3000"
         app = create_wa_app(self.wa_conn, self.mock_bot, 12345, self.bridge_url)
         return app
+
+    async def tearDownAsync(self):
+        import clippy.wa_handler as wh
+        wh.FILES_DIR = self._orig_files_dir
+        await super().tearDownAsync()
 
     async def _post(self, json_data):
         """POST to /wa/incoming and drain background tasks before returning."""
@@ -922,3 +933,43 @@ class TestWaHandler(AioHTTPTestCase):
         state = get_conv_state(self.wa_conn, "521234567890")
         assert state["step"] == "awaiting_confirm"
         assert state["data"]["color"] == "color"
+
+    # ── Guard de media_path (el webhook no está autenticado) ────────────────
+
+    async def test_media_path_outside_files_dir_is_rejected(self):
+        """El webhook acepta `media_path` del bridge por HTTP sin auth, y ese path
+        terminaba en shutil.move / shutil.rmtree(dirname(...)): un POST con una
+        ruta arbitraria podía BORRAR directorios del host. Ahora solo se acepta lo
+        que cae dentro de FILES_DIR."""
+        import os
+        from clippy.wa_store import set_conv_state, get_conv_state
+
+        victim_dir = os.path.join(self.tmp, "..", "victima")
+        victim_dir = os.path.abspath(victim_dir)
+        os.makedirs(victim_dir, exist_ok=True)
+        victim_file = os.path.join(victim_dir, "importante.txt")
+        with open(victim_file, "w") as f:
+            f.write("no me borres")
+
+        set_conv_state(self.wa_conn, "521234567890", "idle", {})
+        with patch("clippy.wa_handler.requests.post") as mock_post:
+            mock_post.return_value = MagicMock(ok=True)
+            await self._post({
+                "from": "521234567890", "body": "hola",
+                "media_path": victim_file, "timestamp": 1,
+            })
+
+        # _discard_idle_media habría hecho rmtree del dirname → el guard lo frena.
+        assert os.path.exists(victim_file)
+        assert os.path.exists(victim_dir)
+        import shutil as _sh
+        _sh.rmtree(victim_dir, ignore_errors=True)
+
+    async def test_traversal_media_path_rejected(self):
+        """Variante con '..' explícito: realpath lo resuelve fuera de FILES_DIR."""
+        from clippy.wa_handler import _safe_media_path
+        import os
+        assert _safe_media_path(os.path.join(self.tmp, "ok.pdf")) is not None
+        assert _safe_media_path(os.path.join(self.tmp, "..", "..", "etc", "passwd")) is None
+        assert _safe_media_path("/etc/passwd") is None
+        assert _safe_media_path(None) is None

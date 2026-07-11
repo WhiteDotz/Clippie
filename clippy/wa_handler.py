@@ -8,13 +8,34 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from clippy import wa_store, ink_estimator, wa_conv, wa_ai
 
 FILES_DIR = os.environ.get("WA_FILES_DIR", os.path.join(os.getcwd(), "files"))
-PRICES_PATH = os.path.expanduser("~/bots/wa-bot/prices.yaml")
+PRICES_PATH = os.environ.get(
+    "PRICES_PATH", os.path.join(os.getcwd(), "prices.yaml"))
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _DOC_EXTS = {".pdf", ".docx", ".doc"}
 
 def _sanitize(name: str) -> str:
     return re.sub(r'[^\w\-.]', '_', name)[:100]
+
+
+def _safe_media_path(media_path) -> str | None:
+    """The bridge sends `media_path` over HTTP and the webhook is unauthenticated.
+    That path ends up in `shutil.move` and in `shutil.rmtree(dirname(...))`, so a
+    POST with an arbitrary path could move or DELETE anything on the host. Only
+    paths inside FILES_DIR are accepted."""
+    if not media_path:
+        return None
+    try:
+        real = os.path.realpath(str(media_path))
+        base = os.path.realpath(FILES_DIR)
+    except (OSError, ValueError):
+        return None
+    if real != base and not real.startswith(base + os.sep):
+        import logging
+        logging.getLogger(__name__).warning(
+            "media_path outside FILES_DIR, rejected: %r", media_path)
+        return None
+    return real
 
 
 _MD_SPECIAL_RE = re.compile(r'([_*`\[])')
@@ -765,6 +786,20 @@ def _get_phone_lock(phone: str) -> asyncio.Lock:
     return _phone_locks.setdefault(phone, asyncio.Lock())
 
 
+_MAX_PHONE_LOCKS = 500
+
+
+def _prune_phone_locks() -> None:
+    """The dict grew one entry per phone number that ever wrote in. A free lock
+    holds no state (the conversation lives in the DB), so it can be dropped and
+    recreated with no consequence. Only swept once past the ceiling, so the sweep
+    isn't paid on every message."""
+    if len(_phone_locks) <= _MAX_PHONE_LOCKS:
+        return
+    for p in [p for p, lk in _phone_locks.items() if not lk.locked()]:
+        _phone_locks.pop(p, None)
+
+
 def _build_pedidos_msg(wa_conn) -> str:
     orders = wa_store.get_active_orders(wa_conn)
     if not orders:
@@ -850,13 +885,14 @@ async def _process_incoming(phone: str, body: str, media_path,
         except Exception as exc:
             import logging
             logging.getLogger(__name__).exception("Error processing WA message from %s: %s", phone, exc)
+    _prune_phone_locks()   # outside the lock: inside, this phone's lock is held
 
 
 async def handle_incoming(request: web.Request) -> web.Response:
     data = await request.json()
     phone = str(data.get("from", "")).strip()
     body = str(data.get("body", "")).strip()
-    media_path = data.get("media_path")
+    media_path = _safe_media_path(data.get("media_path"))
 
     if not body and not media_path:
         return web.Response(text="ok")

@@ -148,3 +148,36 @@ def test_conv_state_independent_per_phone(conn):
     set_conv_state(conn, "529999999999", "awaiting_confirm", {"price": 10.0})
     assert get_conv_state(conn, "521111111111")["step"] == "awaiting_doc"
     assert get_conv_state(conn, "529999999999")["step"] == "awaiting_confirm"
+
+
+def test_register_payment_rejects_non_positive_amount(conn):
+    """Un pago ≤ 0 corrompe el saldo: un monto negativo INFLA la deuda del
+    cliente en vez de reducirla. La validación vive en el store porque el monto
+    entra por comando de admin y por tool del LLM."""
+    cid = upsert_client(conn, "521234567890")
+    num = create_order(conn, cid, "tarea.pdf", "/tmp/t.pdf", "normal", "bn", 1)
+    approve_order(conn, num, 50.0)
+
+    with pytest.raises(ValueError):
+        register_payment(conn, num, 0)
+    with pytest.raises(ValueError):
+        register_payment(conn, num, -20)
+
+    bal = register_payment(conn, num, 20)          # válido
+    assert bal["paid"] == 20
+    assert conn.execute("SELECT COUNT(*) c FROM wa_payments").fetchone()["c"] == 1
+
+
+def test_update_status_rejects_unknown_status(conn):
+    """update_status aceptaba cualquier string: un typo del LLM ('imprimiendoo')
+    dejaba el pedido en un estado que ninguna query reconoce — invisible en
+    /pedidos y fuera del barrido de stale."""
+    cid = upsert_client(conn, "521234567890")
+    num = create_order(conn, cid, "tarea.pdf", "/tmp/t.pdf", "normal", "bn", 1)
+
+    with pytest.raises(ValueError):
+        update_status(conn, num, "imprimiendoo")
+    assert get_order(conn, num)["status"] == "nuevo"   # intacto
+
+    assert update_status(conn, num, "imprimiendo") is True
+    assert get_order(conn, num)["status"] == "imprimiendo"

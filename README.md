@@ -24,10 +24,13 @@ owner ◀──Telegram (inline buttons: approve/price/reject)── admin bot
   every message as JSON to the Python webhook. Exposes `POST /send` so the
   Python side can reply. No Meta business API, no fees.
 - **Conversation flow** (`clippy/wa_handler.py`, `clippy/wa_conv.py`) — a
-  per-phone state machine: greet, collect one or many files (buffered —
-  concurrent uploads don't lose files), ask color/size when missing,
-  confirm, create the order. A phone lock serializes each customer's
-  conversation.
+  per-phone state machine: greet, collect one or many files (buffered, so a
+  customer sending three files back-to-back doesn't lose two of them), ask
+  color/size when missing, confirm, create the order. An `asyncio.Lock` per
+  phone number serializes one customer's messages without blocking anyone
+  else's. `media_path` arrives over an unauthenticated local webhook, so it
+  is rejected unless it resolves inside the staging directory — it feeds
+  `shutil.move` and `shutil.rmtree`.
 - **AI order descriptions** (`clippy/wa_ai.py`) — free-text descriptions
   ("3 copies double-sided, the PDF in color") are parsed by a local CLI
   agent in non-interactive mode, with a second CLI as fallback and a
@@ -38,9 +41,10 @@ owner ◀──Telegram (inline buttons: approve/price/reject)── admin bot
   catalog (`prices.yaml`: paper type × color × coverage bracket).
 - **Admin on Telegram** (`clippy/admin.py`, `clippy/wa_scheduler.py`) —
   each new order posts to the owner's chat with inline buttons (approve at
-  suggested price, edit price, reject, postpone). Stale orders re-notify
-  after a configurable delay. Customers never see Telegram; the owner
-  never needs WhatsApp Web open.
+  suggested price, edit price, reject, postpone). Anything the buttons don't
+  cover is a text reply: `p001 aprobar 45`, `p001 pagado 20`, `p001 listo`.
+  Stale orders re-notify after a configurable delay. Customers never see
+  Telegram; the owner never needs WhatsApp Web open.
 - **Printing** (`clippy/tools_print.py`) — sends to CUPS via `lp`; office
   formats are converted to PDF with headless LibreOffice first. Also
   tracks payments and debts per client.
@@ -77,7 +81,7 @@ Tests:
 
 ```bash
 .venv/bin/pip install pytest pytest-asyncio
-.venv/bin/python -m pytest -q     # 188 tests, hermetic
+.venv/bin/python -m pytest -q     # 207 tests, hermetic
 ```
 
 ## Design notes
@@ -87,4 +91,12 @@ Tests:
 - Order mutations only happen on explicit owner action (button press or
   admin command); the AI layer only ever fills in a *description*, it
   cannot approve, price or print anything.
+- Money paths are validated in the store, not at the caller: a payment must
+  be `> 0` (a negative one would inflate the customer's debt) and an order
+  status must be one of the six known values (a typo would strand the order
+  in a state no query matches).
+- `GET /health` on the bridge reports the real WhatsApp connection state and
+  answers 503 when the session is logged out. A bridge that has been logged
+  out still accepts TCP connections while being unable to send or receive —
+  a health check that only proves the port is open is worse than none.
 - The Baileys session lives in `~/.wa-auth` (mode 700), outside the repo.

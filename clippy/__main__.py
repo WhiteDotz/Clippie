@@ -13,17 +13,50 @@ Telegram (notificaciones con botones inline). Config por variables de entorno:
 import asyncio
 import logging
 import os
+import re
 
 from telegram import Update
-from telegram.ext import Application, CallbackQueryHandler, ContextTypes
+from telegram.ext import (Application, CallbackQueryHandler, ContextTypes,
+                          MessageHandler, filters)
 
-from clippy import wa_store
+from clippy import tools_print, wa_store
 from clippy.admin import handle_print_callback
 from clippy.wa_handler import start_wa_server
 from clippy.wa_scheduler import run_wa_stale_loop
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
+
+# Comandos de texto del dueño en Telegram. Los botones inline cubren aprobar (al
+# precio sugerido), rechazar y posponer; todo lo demás — aprobar a un precio que
+# el estimador no sugirió, mover el pedido de estado, registrar un pago — llega
+# como texto. Sin este handler, "¿a qué precio apruebo P001?" no tenía respuesta
+# posible: el pedido quedaba trabado.
+_ADMIN_CMD = re.compile(
+    r"^\s*(?P<order>p\d+)\s+(?P<verb>aprobar|pagado|listo|entregado|cancelado)"
+    r"(?:\s+(?P<arg>[\d.]+))?\s*$", re.IGNORECASE)
+
+_VERB_STATUS = {"listo": "listo", "entregado": "entregado", "cancelado": "cancelado"}
+
+
+def _parse_admin_text(text: str) -> tuple[str, dict] | None:
+    """'P001 aprobar 45' → ('approve_print_order', {...}). None si no matchea."""
+    m = _ADMIN_CMD.match(text or "")
+    if not m:
+        return None
+    order_num = m.group("order").upper()
+    verb = m.group("verb").lower()
+    arg = m.group("arg")
+
+    if verb == "aprobar":
+        if arg is None:
+            return None
+        return "approve_print_order", {"order_num": order_num, "price": float(arg)}
+    if verb == "pagado":
+        if arg is None:
+            return None
+        return "register_print_payment", {"order_num": order_num, "amount": float(arg)}
+    return "update_print_status", {"order_num": order_num, "status": _VERB_STATUS[verb]}
 
 
 def main() -> None:
@@ -46,8 +79,21 @@ def main() -> None:
         if query.data.startswith("print:"):
             await handle_print_callback(query, wa_conn, bridge_url)
 
+    async def on_admin_text(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_chat.id != chat_id:
+            return
+        parsed = _parse_admin_text(update.message.text)
+        if parsed is None:
+            return
+        tool, args = parsed
+        result = await asyncio.to_thread(
+            tools_print.dispatch, wa_conn, bridge_url, tool, args)
+        await update.message.reply_text(result)
+
     application = Application.builder().token(token).build()
     application.add_handler(CallbackQueryHandler(on_callback))
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, on_admin_text))
 
     async def post_init(app: Application) -> None:
         asyncio.create_task(start_wa_server(

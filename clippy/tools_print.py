@@ -88,8 +88,8 @@ def dispatch(wa_conn, bridge_url: str, name: str, args: dict) -> str:
             return f"{order_num} ya no está en estado 'nuevo' (actual: {order['status']})"
         fp = order["file_path"]
         print_note = ""
-        if fp and os.path.exists(fp):
-            ok, msg = _print_file(fp, order["color"])
+        if any(os.path.exists(p) for p in _order_files(fp)):
+            ok, msg = _print_order(fp, order["color"])
             if ok:
                 wa_store.update_status(wa_conn, order_num, "imprimiendo")
                 _send_wa(bridge_url, order["phone"],
@@ -113,7 +113,10 @@ def dispatch(wa_conn, bridge_url: str, name: str, args: dict) -> str:
         order = wa_store.get_order(wa_conn, order_num)
         if not order:
             return f"pedido {order_num} no existe"
-        wa_store.update_status(wa_conn, order_num, status)
+        try:
+            wa_store.update_status(wa_conn, order_num, status)
+        except ValueError as e:
+            return f"error: {e}"
         msg_tpl = _STATUS_MSG.get(status)
         if msg_tpl:
             _send_wa(bridge_url, order["phone"], msg_tpl.format(num=order_num))
@@ -142,9 +145,9 @@ def dispatch(wa_conn, bridge_url: str, name: str, args: dict) -> str:
         if not order:
             return f"pedido {order_num} no existe"
         fp = order["file_path"]
-        if not fp or not os.path.exists(fp):
+        if not any(os.path.exists(p) for p in _order_files(fp)):
             return f"{order_num}: archivo no encontrado ({fp})"
-        ok, msg = _print_file(fp, order["color"])
+        ok, msg = _print_order(fp, order["color"])
         if not ok:
             return f"⚠️ {order_num} impresión falló: {msg}"
         wa_store.update_status(wa_conn, order_num, "imprimiendo")
@@ -164,6 +167,9 @@ def dispatch(wa_conn, bridge_url: str, name: str, args: dict) -> str:
 
 
 def _convert_to_pdf(file_path: str) -> tuple[str | None, str | None]:
+    # The caller only removes the tmpdir when conversion SUCCEEDS (it gets the pdf
+    # and rmtree's its dirname). The error paths have to clean up here or the dir
+    # is orphaned in /tmp on every failure.
     outdir = tempfile.mkdtemp(prefix="print_conv_")
     try:
         r = subprocess.run(
@@ -171,13 +177,16 @@ def _convert_to_pdf(file_path: str) -> tuple[str | None, str | None]:
             capture_output=True, text=True, timeout=60,
         )
         if r.returncode != 0:
+            shutil.rmtree(outdir, ignore_errors=True)
             return None, r.stderr.strip() or "libreoffice error"
         base = os.path.splitext(os.path.basename(file_path))[0]
         pdf_path = os.path.join(outdir, base + ".pdf")
         if not os.path.exists(pdf_path):
+            shutil.rmtree(outdir, ignore_errors=True)
             return None, "conversión no generó PDF"
         return pdf_path, None
     except Exception as e:
+        shutil.rmtree(outdir, ignore_errors=True)
         return None, str(e)
 
 
@@ -198,7 +207,31 @@ def _convert_image_to_pdf(file_path: str) -> tuple[str | None, str | None]:
             im.convert("RGB").save(pdf_path, "PDF")
         return pdf_path, None
     except Exception as e:
+        shutil.rmtree(outdir, ignore_errors=True)
         return None, str(e)
+
+
+def _order_files(file_path: str | None) -> list[str]:
+    """A multi-file order stores its paths in `file_path` separated by newlines.
+    Without splitting them, `os.path.exists` was False for the whole blob and the
+    order got approved WITHOUT printing anything (the customer was told it was
+    approved)."""
+    if not file_path:
+        return []
+    return [p for p in (s.strip() for s in file_path.split("\n")) if p]
+
+
+def _print_order(file_path: str | None, color: str | None) -> tuple[bool, str]:
+    """Prints every file in the order. Success = all of them printed."""
+    paths = [p for p in _order_files(file_path) if os.path.exists(p)]
+    if not paths:
+        return False, "archivo no encontrado"
+    results = [_print_file(p, color) for p in paths]
+    oks = [msg for ok, msg in results if ok]
+    errs = [msg for ok, msg in results if not ok]
+    if errs:
+        return False, f"{len(errs)}/{len(paths)} fallaron: {'; '.join(errs)}"
+    return True, "; ".join(oks)
 
 
 def _print_file(file_path: str, color: str | None) -> tuple[bool, str]:

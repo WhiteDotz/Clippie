@@ -203,3 +203,59 @@ def test_print_garbage_named_jpg_is_not_treated_as_image(tmp_path):
         ok, msg = _print_file(str(fake_img), None)
     assert ok
     assert mock_run.call_args[0][0][-1] == str(fake_img)  # sin conversión, path original
+
+
+def test_multifile_order_prints_every_file(wa_conn, tmp_path):
+    """Un pedido multi-archivo guarda las rutas en `file_path` separadas por
+    newline. `os.path.exists()` sobre ese string entero daba False, así que el
+    pedido se aprobaba y el cliente recibía '¡aprobado!' SIN que se imprimiera
+    nada. Ahora se desarma y se imprime cada archivo."""
+    a = tmp_path / "a.pdf"; a.write_bytes(b"%PDF-1.4\n")
+    b = tmp_path / "b.pdf"; b.write_bytes(b"%PDF-1.4\n")
+    cid = upsert_client(wa_conn, "521111111111", "Juan")
+    create_order(wa_conn, cid, "a.pdf | b.pdf", f"{a}\n{b}", "normal", "bn", 1)
+
+    with patch("clippy.tools_print.requests.post") as mock_post, \
+         patch("clippy.tools_print.subprocess.run") as mock_run:
+        mock_post.return_value = MagicMock(ok=True)
+        mock_run.return_value = MagicMock(returncode=0, stdout="request id P-1", stderr="")
+        result = dispatch(wa_conn, BRIDGE, "approve_print_order",
+                          {"order_num": "P001", "price": 30.0})
+
+    assert "imprimiendo" in result
+    printed = [c.args[0][-1] for c in mock_run.call_args_list]
+    assert printed == [str(a), str(b)]        # los DOS, no el string pegado
+
+
+def test_multifile_order_reports_partial_failure(wa_conn, tmp_path):
+    """Si un archivo del pedido falla, el resultado NO puede decir 'imprimiendo'."""
+    a = tmp_path / "a.pdf"; a.write_bytes(b"%PDF-1.4\n")
+    b = tmp_path / "b.pdf"; b.write_bytes(b"%PDF-1.4\n")
+    cid = upsert_client(wa_conn, "521111111111", "Juan")
+    create_order(wa_conn, cid, "a.pdf | b.pdf", f"{a}\n{b}", "normal", "bn", 1)
+
+    def _lp(cmd, **kw):
+        ok = cmd[-1] == str(a)
+        return MagicMock(returncode=0 if ok else 1,
+                         stdout="request id P-1" if ok else "",
+                         stderr="" if ok else "lp: sin papel")
+
+    with patch("clippy.tools_print.requests.post") as mock_post, \
+         patch("clippy.tools_print.subprocess.run", side_effect=_lp):
+        mock_post.return_value = MagicMock(ok=True)
+        result = dispatch(wa_conn, BRIDGE, "approve_print_order",
+                          {"order_num": "P001", "price": 30.0})
+
+    assert "falló" in result
+    assert "1/2" in result
+
+
+def test_update_print_status_rejects_invalid_status(wa_conn):
+    """El LLM puede inventar un estado; el tool debe devolver error, no reventar."""
+    cid = upsert_client(wa_conn, "521111111111", "Juan")
+    create_order(wa_conn, cid, "5 copias")
+    result = dispatch(wa_conn, BRIDGE, "update_print_status",
+                      {"order_num": "P001", "status": "imprimiendoo"})
+    assert "error" in result.lower()
+    from clippy.wa_store import get_order
+    assert get_order(wa_conn, "P001")["status"] == "nuevo"
