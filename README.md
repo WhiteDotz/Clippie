@@ -7,6 +7,23 @@ tracks every order from Telegram; printing goes straight to a CUPS printer.
 Extracted as a standalone snapshot from a larger personal-assistant bot.
 Databases and credentials are excluded; history is a single squashed commit.
 
+## Try it in 30 seconds — no WhatsApp, no printer
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python demo/run_demo.py      # → http://127.0.0.1:8123
+```
+
+One page, two panes: the left is the customer's phone, the right is the
+owner's Telegram (inline buttons and all). Send a PDF, watch it get priced by
+ink coverage, approve it, and find the print job waiting in `demo/printed/`.
+
+Only three things are faked — the WhatsApp bridge, the Telegram bot and the
+printer. Everything between them is the product, unmodified: same webhook,
+same state machine, same store, same ink estimator, same printing path. See
+[`demo/README.md`](demo/README.md).
+
 ## How it works
 
 ```

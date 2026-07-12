@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Fake `lp` for the demo: instead of talking to CUPS, drop the job in
+# demo/printed/ so you can open it and see exactly what would have come out of
+# the printer. Everything upstream of this point is the real pipeline — the
+# LibreOffice/Ghostscript conversions really run, the file you get here is the
+# file the printer would have received.
+#
+# Argument shape mirrors the real thing: lp -d PRINTER [-o key=value ...] FILE
+set -euo pipefail
+
+outdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/printed"
+mkdir -p "$outdir"
+
+file=""
+opts=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -d) shift 2 || true ;;
+        -o) opts+=("$2"); shift 2 ;;
+        *)  file="$1"; shift ;;
+    esac
+done
+
+[[ -n "$file" && -f "$file" ]] || { echo "lp: file not found" >&2; exit 1; }
+
+stamp="$(date +%H%M%S)"
+dest="$outdir/${stamp}-$(basename "$file")"
+cp "$file" "$dest"
+
+if [[ ${#opts[@]} -gt 0 ]]; then
+    printf '%s\n' "${opts[@]}" > "$dest.opts"
+fi
+
+echo "request id is demo-${stamp} (1 file(s))"

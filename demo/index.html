@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clippy — demo</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ec;
+    --muted: #8b93a3; --me: #1f6f4a; --shop: #2a2f3a; --accent: #3b82f6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  header {
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  main {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+    background: var(--line); height: calc(100vh - 108px);
+  }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; height: auto; } }
+  section { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  h2 {
+    margin: 0; padding: 12px 16px; font-size: 13px; font-weight: 600;
+    letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+  .log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .bubble {
+    max-width: 80%; padding: 9px 12px; border-radius: 12px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .me   { align-self: flex-end; background: var(--me); }
+  .shop { align-self: flex-start; background: var(--shop); }
+  .card {
+    background: var(--shop); border: 1px solid var(--line);
+    border-radius: 12px; padding: 12px; white-space: pre-wrap;
+  }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .btns button {
+    background: #222836; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px;
+  }
+  .btns button:hover { border-color: var(--accent); }
+  form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  input[type=text] {
+    flex: 1; background: #0d0f14; border: 1px solid var(--line); color: var(--text);
+    border-radius: 8px; padding: 9px 11px; font: inherit;
+  }
+  input[type=text]:focus { outline: none; border-color: var(--accent); }
+  .send {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 0 16px; cursor: pointer; font: inherit;
+  }
+  .clip {
+    display: grid; place-items: center; width: 38px; border: 1px solid var(--line);
+    border-radius: 8px; cursor: pointer; background: #0d0f14;
+  }
+  .clip input { display: none; }
+  .clip.has { border-color: var(--me); }
+  footer {
+    padding: 10px 20px; border-top: 1px solid var(--line);
+    color: var(--muted); font-size: 13px;
+  }
+  code { color: #cbd5e1; background: #0d0f14; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Clippy — demo</h1>
+  <p>Left is the customer's WhatsApp. Right is the owner's Telegram. Everything
+     between them is the real thing. Print jobs land in <code>demo/printed/</code>.</p>
+</header>
+
+<main>
+  <section>
+    <h2>📱 Customer · WhatsApp</h2>
+    <div class="log" id="customer"></div>
+    <form id="cform">
+      <label class="clip" id="cliplabel" title="attach a file">📎
+        <input type="file" id="file">
+      </label>
+      <input type="text" id="cbody" placeholder="Try: menu" autocomplete="off">
+      <button class="send">Send</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>🖨️ Owner · Telegram</h2>
+    <div class="log" id="admin"></div>
+    <form id="aform">
+      <input type="text" id="abody" placeholder="p001 aprobar 45" autocomplete="off">
+      <button class="send">Send</button>
+    </form>
+  </section>
+</main>
+
+<footer id="printed">No print jobs yet.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+let lastState = "";
+
+function render(state) {
+  const cust = $("customer");
+  cust.innerHTML = "";
+  for (const m of state.customer) {
+    const el = document.createElement("div");
+    el.className = "bubble " + (m.from === "me" ? "me" : "shop");
+    el.textContent = m.text;
+    cust.appendChild(el);
+  }
+  cust.scrollTop = cust.scrollHeight;
+
+  const adm = $("admin");
+  adm.innerHTML = "";
+  for (const m of state.admin) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.textContent = m.text;
+    if (m.buttons) {
+      const row = document.createElement("div");
+      row.className = "btns";
+      for (const line of m.buttons) {
+        for (const b of line) {
+          const btn = document.createElement("button");
+          btn.textContent = b.text;
+          btn.onclick = () => post("/demo/click", { id: m.id, data: b.data });
+          row.appendChild(btn);
+        }
+      }
+      card.appendChild(row);
+    }
+    adm.appendChild(card);
+  }
+  adm.scrollTop = adm.scrollHeight;
+
+  $("printed").textContent = state.printed.length
+    ? "🖨️ printed: " + state.printed.join(" · ")
+    : "No print jobs yet.";
+}
+
+async function post(url, body) {
+  await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  poll();
+}
+
+async function poll() {
+  const r = await fetch("/demo/state");
+  const state = await r.json();
+  const key = JSON.stringify(state);
+  if (key !== lastState) { lastState = key; render(state); }
+}
+
+$("cform").onsubmit = async (e) => {
+  e.preventDefault();
+  const fd = new FormData();
+  fd.append("body", $("cbody").value);
+  if ($("file").files[0]) fd.append("file", $("file").files[0]);
+  $("cbody").value = "";
+  $("file").value = "";
+  $("cliplabel").classList.remove("has");
+  await fetch("/demo/customer", { method: "POST", body: fd });
+  poll();
+};
+
+$("aform").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("abody").value;
+  $("abody").value = "";
+  post("/demo/admin_text", { text });
+};
+
+$("file").onchange = () =>
+  $("cliplabel").classList.toggle("has", !!$("file").files[0]);
+
+poll();
+setInterval(poll, 900);
+</script>
+</body>
+</html>

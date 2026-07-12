@@ -7,3 +7,4 @@ __pycache__/
 .pytest_cache/
 files/
 bridge/node_modules/
+demo/printed/
